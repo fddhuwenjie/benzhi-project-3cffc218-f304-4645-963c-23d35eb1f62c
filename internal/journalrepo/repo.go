@@ -23,7 +23,6 @@ type Store struct {
 	cases        map[string]*domain.DatingCase
 	events       map[string][]domain.AuditEvent
 	idem         map[string]map[string]Idempotent
-	requestIndex map[string]Idempotent
 	manifests    map[string]domain.EvidenceManifest
 	quarantined  map[string]string
 }
@@ -32,7 +31,7 @@ func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
-	s := &Store{Dir: dir, cases: map[string]*domain.DatingCase{}, events: map[string][]domain.AuditEvent{}, idem: map[string]map[string]Idempotent{}, requestIndex: map[string]Idempotent{}, manifests: map[string]domain.EvidenceManifest{}, quarantined: map[string]string{}}
+	s := &Store{Dir: dir, cases: map[string]*domain.DatingCase{}, events: map[string][]domain.AuditEvent{}, idem: map[string]map[string]Idempotent{}, manifests: map[string]domain.EvidenceManifest{}, quarantined: map[string]string{}}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -60,9 +59,6 @@ func (s *Store) load() error {
 				var im map[string]Idempotent
 				if json.Unmarshal(ib, &im) == nil && im != nil {
 					s.idem[c.CaseID] = im
-					for requestID, replay := range im {
-						s.requestIndex[requestID] = replay
-					}
 				}
 			}
 			if mb, er := os.ReadFile(filepath.Join(s.Dir, c.CaseID+".manifest.json")); er == nil {
@@ -117,8 +113,11 @@ func (s *Store) Events(id string) []domain.AuditEvent {
 func (s *Store) Idempotent(id, req string) (Idempotent, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	v, ok := s.requestIndex[req]
-	return v, ok
+	if entries, ok := s.idem[id]; ok {
+		v, ok := entries[req]
+		return v, ok
+	}
+	return Idempotent{}, false
 }
 func (s *Store) Commit(c *domain.DatingCase, ev domain.AuditEvent, idem Idempotent) error {
 	s.mu.Lock()
@@ -168,7 +167,6 @@ func (s *Store) Commit(c *domain.DatingCase, ev domain.AuditEvent, idem Idempote
 		s.idem[c.CaseID] = map[string]Idempotent{}
 	}
 	s.idem[c.CaseID][idem.RequestID] = idem
-	s.requestIndex[idem.RequestID] = idem
 	if err := atomicJSON(filepath.Join(s.Dir, c.CaseID+".idem.json"), s.idem[c.CaseID], 0644); err != nil {
 		return err
 	}
