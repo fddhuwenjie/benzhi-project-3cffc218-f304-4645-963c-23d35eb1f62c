@@ -16,10 +16,8 @@ import (
 )
 
 type Service struct {
-	Repo         *journalrepo.Store
-	locks        sync.Map
-	evidenceOnce sync.Once
-	evidenceCtx  context.Context
+	Repo  *journalrepo.Store
+	locks sync.Map
 }
 
 func New(r *journalrepo.Store) *Service { return &Service{Repo: r} }
@@ -393,9 +391,6 @@ func (s *Service) Evidence(id string) (map[string]any, error) {
 	return s.EvidenceContext(context.Background(), id)
 }
 func (s *Service) EvidenceContext(ctx context.Context, id string) (map[string]any, error) {
-	s.evidenceOnce.Do(func() {
-		s.evidenceCtx = ctx
-	})
-	return s.Repo.EvidenceContext(s.evidenceCtx, id)
+	return s.Repo.EvidenceContext(ctx, id)
 }
 func (s *Service) Events(id string) []domain.AuditEvent { return s.Repo.Events(id) }
