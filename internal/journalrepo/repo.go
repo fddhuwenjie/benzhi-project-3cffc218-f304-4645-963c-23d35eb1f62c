@@ -234,7 +234,7 @@ func (s *Store) Evidence(id string) (map[string]any, error) {
 	s.mu.RLock()
 	if cached, ok := s.evidence[id]; ok {
 		s.mu.RUnlock()
-		return cached, nil
+		return cloneEvidenceResult(cached), nil
 	}
 	original, ok := s.cases[id]
 	manifest, hasManifest := s.manifests[id]
@@ -263,5 +263,73 @@ func (s *Store) Evidence(id string) (map[string]any, error) {
 		s.evidence[id] = result
 	}
 	s.mu.Unlock()
-	return result, nil
+	return cloneEvidenceResult(result), nil
+}
+
+// cloneEvidenceResult returns an isolated copy of an evidence result so that
+// mutations performed by callers on the returned value (including nested maps
+// such as IntegrityReport.Sections) cannot pollute the cached copy reused for
+// subsequent responses.
+func cloneEvidenceResult(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		switch value := v.(type) {
+		case IntegrityReport:
+			out[k] = cloneIntegrityReport(value)
+		case map[string]SectionDiagnostic:
+			copied := make(map[string]SectionDiagnostic, len(value))
+			for name, diag := range value {
+				copied[name] = diag
+			}
+			out[k] = copied
+		case map[string]string:
+			copied := make(map[string]string, len(value))
+			for name, digest := range value {
+				copied[name] = digest
+			}
+			out[k] = copied
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// cloneIntegrityReport deep-copies the mutable maps and slices held by an
+// IntegrityReport so callers receive an independent value.
+func cloneIntegrityReport(r IntegrityReport) IntegrityReport {
+	if r.Sections != nil {
+		copied := make(map[string]SectionDiagnostic, len(r.Sections))
+		for name, diag := range r.Sections {
+			copied[name] = diag
+		}
+		r.Sections = copied
+	}
+	if r.SectionDigests != nil {
+		copied := make(map[string]string, len(r.SectionDigests))
+		for name, digest := range r.SectionDigests {
+			copied[name] = digest
+		}
+		r.SectionDigests = copied
+	}
+	if r.Problems != nil {
+		r.Problems = append([]string(nil), r.Problems...)
+	}
+	if r.Chain.EventTypes != nil {
+		copied := make(map[string]int, len(r.Chain.EventTypes))
+		for name, count := range r.Chain.EventTypes {
+			copied[name] = count
+		}
+		r.Chain.EventTypes = copied
+	}
+	if r.Chain.Actors != nil {
+		r.Chain.Actors = append([]string(nil), r.Chain.Actors...)
+	}
+	if r.Chain.Problems != nil {
+		r.Chain.Problems = append([]string(nil), r.Chain.Problems...)
+	}
+	return r
 }
