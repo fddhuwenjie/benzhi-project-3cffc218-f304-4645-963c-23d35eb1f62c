@@ -143,30 +143,63 @@ func (s *Store) Commit(c *domain.DatingCase, ev domain.AuditEvent, idem Idempote
 			return errors.New("归档清单摘要与快照交叉引用不匹配")
 		}
 	}
-	if err := appendJSONLine(filepath.Join(s.Dir, c.CaseID+".jsonl"), ev); err != nil {
+	// 多文件提交需保持原子性：任一阶段失败都不能留下半提交状态。审计日志是
+	// 仅追加且不可回滚的，因此最后写；可整体替换的快照、清单和幂等状态先写，
+	// 并在失败时按备份恢复到旧 revision。
+	snapshotPath := filepath.Join(s.Dir, c.CaseID+".json")
+	manifestPath := filepath.Join(s.Dir, c.CaseID+".manifest.json")
+	idemPath := filepath.Join(s.Dir, c.CaseID+".idem.json")
+	jsonlPath := filepath.Join(s.Dir, c.CaseID+".jsonl")
+	snapshotBackup, err := backupFile(snapshotPath)
+	if err != nil {
 		return err
 	}
-	if err := atomicJSON(filepath.Join(s.Dir, c.CaseID+".json"), c, 0644); err != nil {
+	idemBackup, err := backupFile(idemPath)
+	if err != nil {
+		return err
+	}
+	var manifestBackup fileBackup
+	if c.State == domain.Archived {
+		manifestBackup, err = backupFile(manifestPath)
+		if err != nil {
+			return err
+		}
+	}
+	restoreOverwritable := func() {
+		restoreFiles([]fileBackup{snapshotBackup, manifestBackup, idemBackup})
+	}
+	if err := atomicJSON(snapshotPath, c, 0644); err != nil {
+		restoreOverwritable()
 		return err
 	}
 	if c.State == domain.Archived {
-		if err := atomicJSON(filepath.Join(s.Dir, c.CaseID+".manifest.json"), archiveManifest, 0644); err != nil {
+		if err := atomicJSON(manifestPath, archiveManifest, 0644); err != nil {
+			restoreOverwritable()
 			return err
 		}
-		s.manifests[c.CaseID] = archiveManifest
+	}
+	nextIdem := map[string]Idempotent{}
+	for k, v := range s.idem[c.CaseID] {
+		nextIdem[k] = v
+	}
+	nextIdem[idem.RequestID] = idem
+	if err := atomicJSON(idemPath, nextIdem, 0644); err != nil {
+		restoreOverwritable()
+		return err
+	}
+	if err := appendJSONLine(jsonlPath, ev); err != nil {
+		restoreOverwritable()
+		return err
 	}
 	caseBytes, _ := json.Marshal(c)
 	var cp domain.DatingCase
 	_ = json.Unmarshal(caseBytes, &cp)
 	s.cases[c.CaseID] = &cp
 	s.events[c.CaseID] = append(s.events[c.CaseID], ev)
-	if s.idem[c.CaseID] == nil {
-		s.idem[c.CaseID] = map[string]Idempotent{}
+	if c.State == domain.Archived {
+		s.manifests[c.CaseID] = archiveManifest
 	}
-	s.idem[c.CaseID][idem.RequestID] = idem
-	if err := atomicJSON(filepath.Join(s.Dir, c.CaseID+".idem.json"), s.idem[c.CaseID], 0644); err != nil {
-		return err
-	}
+	s.idem[c.CaseID] = nextIdem
 	return nil
 }
 

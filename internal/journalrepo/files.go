@@ -94,3 +94,43 @@ func readJSON(path string, value any) error {
 	}
 	return nil
 }
+
+// backupFile captures the on-disk bytes of a file so it can be restored if a
+// later step in a multi-file commit fails. Files that do not exist yet are
+// represented as an absence of bytes; restoring such a backup removes the
+// file, recreating the pre-commit state.
+type fileBackup struct {
+	path  string
+	bytes []byte
+}
+
+func backupFile(path string) (fileBackup, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fileBackup{path: path, bytes: nil}, nil
+		}
+		return fileBackup{}, err
+	}
+	return fileBackup{path: path, bytes: b}, nil
+}
+
+func restoreFiles(backups []fileBackup) {
+	for i := len(backups) - 1; i >= 0; i-- {
+		b := backups[i]
+		if b.path == "" {
+			continue
+		}
+		if b.bytes == nil {
+			_ = os.Remove(b.path)
+			continue
+		}
+		// If a failed write left a non-file entry (e.g. an empty
+		// directory) at this path, writing the backup bytes directly would
+		// fail, so remove whatever is there first.
+		if _, err := os.Stat(b.path); err == nil {
+			_ = os.Remove(b.path)
+		}
+		_ = os.WriteFile(b.path, b.bytes, 0644)
+	}
+}
