@@ -69,6 +69,13 @@ func appendJSONLine(path string, value any) error {
 
 func (s *Store) appendEvent(path string, value any) error {
 	f := s.appenders[path]
+	if f != nil && !sameFile(f, path) {
+		// 日志已被轮转或原地替换，缓存的句柄仍指向旧文件，
+		// 关闭旧句柄并改写当前路径下的文件，避免提交写入退役日志。
+		_ = f.Close()
+		delete(s.appenders, path)
+		f = nil
+	}
 	if f == nil {
 		var err error
 		f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
@@ -84,6 +91,21 @@ func (s *Store) appendEvent(path string, value any) error {
 		return err
 	}
 	return syncDirectory(filepath.Dir(path))
+}
+
+// sameFile 判断已打开句柄当前指向的文件与路径上的文件是否一致。
+// 当运维将日志重命名并在原路径重建文件后，句柄仍指向退役文件，
+// 通过比对设备与 inode 可检测到这一替换。
+func sameFile(f *os.File, path string) bool {
+	handleInfo, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(handleInfo, pathInfo)
 }
 
 func syncDirectory(path string) error {
